@@ -643,6 +643,14 @@ for path, label in ((README, "README"), (PACKAGE, "PACKAGE-NOTE")):
         check(f"{label} says SAMPLE, not real client work",
               "SAMPLE" in txt and "fictional" in txt.lower())
 
+# PACKAGE-NOTE states the exact check count — this check included,
+# so the count to look for is len(ran) + 1. If a check is ever
+# added or removed, this fails until the stated count is updated.
+pkg_txt = " ".join(PACKAGE.read_text(encoding="utf-8").split())
+check("PACKAGE-NOTE states the exact check count",
+      f"{len(ran) + 1:,} automated checks" in pkg_txt,
+      f"PACKAGE-NOTE should say {len(ran) + 1:,} automated checks")
+
 print(f"\n{len(ran) - len(fails)}/{len(ran)} checks passed, "
       f"{len(fails)} failed")
 if fails:

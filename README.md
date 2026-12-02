@@ -93,8 +93,8 @@ lands closer to the run-rate instead.
 | `src/analyze.py` | Recomputes every headline number from the raw CSV |
 | `src/build_workbook.py` | Builds the workbook: 8 sheets, live formulas |
 | `src/build_report.py` | Builds the 2-page PDF + charts from `outputs/summary.json` |
-| `src/checks.py` | Data-quality + reconciliation checks as code — 2,632 checks, all passing |
-| `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1`, `matplotlib==3.6.3` (Python 3.12) |
+| `src/checks.py` | Data-quality + reconciliation checks as code — 2,633 checks, all passing |
+| `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1`, `matplotlib==3.8.4` (Python 3.12) |
 
 ## How it fits together
 
@@ -106,7 +106,7 @@ Client CRM export (same columns) ──▶ src/analyze.py ──▶ summary.json
                                                  │              (8 sheets, live formulas)
                                                  ▼
                                        src/build_report.py ──▶ pipeline_report.pdf (2 pages)
-                                                 ▲ src/checks.py verifies all of it (2,632 checks)
+                                                 ▲ src/checks.py verifies all of it (2,633 checks)
 ```
 
 ## Headline numbers (SAMPLE — CitySoft Solutions, 6 months)
@@ -282,11 +282,12 @@ recompute exactly, with zero error values.
 ## Reproduce it (2 minutes)
 
 ```bash
+pip install -r requirements.txt   # openpyxl, reportlab, matplotlib
 python3 src/generate_data.py   # rebuild the SAMPLE file (seed 20261118)
 python3 src/analyze.py         # summary.json + pipeline_report.md
 python3 src/build_workbook.py  # outputs/pipeline_report_SAMPLE.xlsx
 python3 src/build_report.py    # outputs/pipeline_report.pdf (2 pages)
-python3 src/checks.py          # 2,632 checks — expect all passing
+python3 src/checks.py          # 2,633 checks — expect all passing
 ```
 
 On a real client file, replace `data/raw/deals_SAMPLE.csv`

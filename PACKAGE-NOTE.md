@@ -43,5 +43,5 @@ Bilal Ahmed at PKR 6,625,000 won, lowest win rate among reps
 with 10+ closed Usman Tariq at 29.41%, best source Website at
 43.59% (PKR 12,285,000 won), hardest product line ERP
 Implementation at 21.05%, top lost reason Price too high (19
-lost deals, PKR 11,930,000 of pipeline value), 1,200+ automated
+lost deals, PKR 11,930,000 of pipeline value), 2,633 automated
 checks passing, and a 2-page PDF the buyer sees before ordering.

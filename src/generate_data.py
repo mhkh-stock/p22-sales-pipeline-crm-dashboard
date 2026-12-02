@@ -28,10 +28,15 @@ walk runs past the 2026-06-30 snapshot date is still Open at the
 stage it reached, with an expected_close_date drawn from the
 remaining dwell times — so July/August forecast comes from real
 expected close dates, not a typed number. Reps, products and sources
-each have their own win propensity (Ayesha Khan wins most, Daniyal
-Raza least; Referral closes best, Cold Outreach worst; ERP deals are
-biggest and hardest to win), so the rep leaderboard, the stage
-funnel and the forecast all have a real story to surface.
+each have their own win propensity (Ayesha Khan highest at 0.58,
+Daniyal Raza lowest at 0.24; Referral highest at 0.52, Cold
+Outreach lowest at 0.26; ERP deals are biggest and hardest to
+win), so the rep leaderboard, the stage funnel and the forecast
+all have a real story to surface. Propensity is the design, not
+the result: realised win rates on 156 deals can differ from the
+propensities (Daniyal Raza's realised rate is the highest), so
+the report always quotes realised rates, never these
+propensities.
 
     python3 src/generate_data.py
 """
@@ -57,7 +62,7 @@ STAGE_DEF = {
     "Proposal": (50, (12, 25), 0.85),
     "Negotiation": (75, (10, 20), 0.82),
 }
-# rep: (win propensity, volume weight) — Ayesha wins most
+# rep: (win propensity, volume weight) — Ayesha highest propensity
 REPS = {
     "Ayesha Khan": (0.58, 0.22),
     "Bilal Ahmed": (0.48, 0.20),

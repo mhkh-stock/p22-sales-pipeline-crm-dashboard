@@ -1,4 +1,7 @@
 # Pinned to the exact versions that built this delivery (verified Nov 2026).
 openpyxl==3.1.2
 reportlab==5.0.1
-matplotlib==3.6.3
+# matplotlib 3.8.4, not 3.6.3: 3.6.3 has no Python 3.12 wheel, so a
+# fresh `pip install -r requirements.txt` on Python 3.12 fails
+# (source build needs freetype 2.6.1, no longer downloadable).
+matplotlib==3.8.4
