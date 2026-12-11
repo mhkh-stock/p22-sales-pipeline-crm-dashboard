@@ -4,25 +4,25 @@
   Dashboard              — KPIs (deals, pipeline, open + weighted open,
                            closed / won / lost, win rate, revenue won,
                            value lost, average deal sizes, average sales
-                           cycles, July + August forecast, run-rate,
+                           cycles, next-months forecast, run-rate,
                            coverage), top rep, lowest win rate via
                            _xlfn.MINIFS, biggest leak — all live
                            formulas over Pipeline
-  Pipeline               — all 156 deals (values for the source
+  Pipeline               — all deals (values for the source
                            columns, live formulas for weighted value,
                            is_closed, is_won and the reached-stage
                            helpers)
   Stages                 — funnel (deals reached per stage, conversion
                            from previous, share of all deals) + current
                            stage snapshot — live formulas
-  Reps                   — 6 reps: deals, pipeline, open, closed, won,
+  Reps                   — one row per rep: deals, pipeline, open, closed, won,
                            win rate, revenue won, average deal sizes,
                            average cycles — COUNTIFS / SUMIFS /
                            AVERAGEIFS over Pipeline
-  Monthly Trend          — 6 created months, same shape, plus won
+  Monthly Trend          — one row per created month, same shape, plus won
                            revenue by close month and the 3-month
                            run-rate + chart
-  Forecast               — Jul / Aug 2026 from expected close dates
+  Forecast               — expected-close months from the data
                            (SUMIFS on expected_close_date) + run-rate
                            and coverage
   Breakdown              — by product line and by source, same shape
@@ -33,6 +33,7 @@
     python3 src/build_workbook.py
 """
 import csv
+import sys
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -43,13 +44,33 @@ PROJECT = Path(__file__).resolve().parent.parent
 RAW = PROJECT / "data" / "raw"
 OUT = PROJECT / "outputs" / "pipeline_report_SAMPLE.xlsx"
 
-REPS = ["Ayesha Khan", "Bilal Ahmed", "Sana Malik", "Usman Tariq",
-        "Hira Shah", "Daniyal Raza"]
-PRODUCTS = ["ERP Implementation", "Cloud Migration", "Mobile App",
-            "Website Development", "Digital Marketing"]
-SOURCES = ["Referral", "Website", "LinkedIn", "Cold Outreach"]
-MONTHS = [f"2026-{m:02d}" for m in range(1, 7)]
-FORECAST_MONTHS = ["2026-07", "2026-08"]
+# Known SAMPLE values keep this order; any other value in the file
+# (a real client's reps / products / sources / months) is included
+# too — group lists are derived from the data, never fixed, so no
+# deal is silently left out of a breakdown sheet.
+KNOWN_REPS = ["Ayesha Khan", "Bilal Ahmed", "Sana Malik",
+              "Usman Tariq", "Hira Shah", "Daniyal Raza"]
+KNOWN_PRODUCTS = ["ERP Implementation", "Cloud Migration",
+                  "Mobile App", "Website Development",
+                  "Digital Marketing"]
+KNOWN_SOURCES = ["Referral", "Website", "LinkedIn", "Cold Outreach"]
+MONTH_NAMES = ["January", "February", "March", "April", "May",
+               "June", "July", "August", "September", "October",
+               "November", "December"]
+
+
+def ordered_values(rows, key, known):
+    present = {r[key] for r in rows if r[key]}
+    return ([v for v in known if v in present]
+            + sorted(present - set(known)))
+
+
+def month_label(ym):
+    return f"{MONTH_NAMES[int(ym[5:7]) - 1]} {ym[:4]}"
+
+
+def month_short(ym):
+    return MONTH_NAMES[int(ym[5:7]) - 1][:3]
 STAGE_ORDER = ["Lead", "Qualified", "Proposal", "Negotiation",
                "Won", "Lost"]
 HDR_FILL = PatternFill("solid", fgColor="1F4E79")
@@ -70,8 +91,22 @@ def style_header(ws, ncols, row=1):
 
 
 def main():
-    raw = list(csv.DictReader(
-        open(RAW / "deals_SAMPLE.csv", encoding="utf-8")))
+    try:
+        with open(RAW / "deals_SAMPLE.csv", encoding="utf-8") as fh:
+            raw = list(csv.DictReader(fh))
+    except FileNotFoundError:
+        sys.exit("FAIL: data/raw/deals_SAMPLE.csv not found — put "
+                 "the CRM export there (same columns) and re-run.")
+    if not raw:
+        sys.exit("FAIL: data/raw/deals_SAMPLE.csv has no deal rows.")
+    REPS = ordered_values(raw, "rep", KNOWN_REPS)
+    PRODUCTS = ordered_values(raw, "product_line", KNOWN_PRODUCTS)
+    SOURCES = ordered_values(raw, "source", KNOWN_SOURCES)
+    MONTHS = sorted({r["month"] for r in raw if r["month"]})
+    FORECAST_MONTHS = sorted(
+        {r["expected_close_date"][:7] for r in raw
+         if r["stage"] not in ("Won", "Lost")
+         and r["expected_close_date"]})
     n = len(raw)
     last = n + 1  # last data row on Pipeline (row 1 = header)
 
@@ -211,19 +246,23 @@ def main():
                             "Monthly Trend")
 
     # Monthly Trend: second table — won revenue by close month
-    # (rows 10-15) + run-rate (row 16)
+    # (last 4 created months) + run-rate (average of the last 3)
     mt = months_ws
-    mt.cell(row=10, column=1).value = "Won revenue by close month"
-    mt.cell(row=10, column=1).font = Font(bold=True, size=12,
-                                          color="1F4E79")
-    mt.append([])  # row 11 header is written explicitly below
-    mt.cell(row=11, column=1).value = "close_month"
-    mt.cell(row=11, column=2).value = "deals_won"
-    mt.cell(row=11, column=3).value = "revenue_won_pkr"
-    style_header(mt, 3, row=11)
-    close_months = ["2026-03", "2026-04", "2026-05", "2026-06"]
+    close_months = MONTHS[-4:]
+    ct_title = len(MONTHS) + 4
+    ct_hdr = ct_title + 1
+    ct_first = ct_hdr + 1
+    runrate_row = ct_first + len(close_months)
+    mt.cell(row=ct_title, column=1).value = (
+        "Won revenue by close month")
+    mt.cell(row=ct_title, column=1).font = Font(
+        bold=True, size=12, color="1F4E79")
+    mt.cell(row=ct_hdr, column=1).value = "close_month"
+    mt.cell(row=ct_hdr, column=2).value = "deals_won"
+    mt.cell(row=ct_hdr, column=3).value = "revenue_won_pkr"
+    style_header(mt, 3, row=ct_hdr)
     for k, cm in enumerate(close_months):
-        r = 12 + k
+        r = ct_first + k
         mt.cell(row=r, column=1).value = cm
         mt.cell(row=r, column=2).value = (
             f'=COUNTIFS(Pipeline!$D$2:$D${last},"{cm}*",'
@@ -233,24 +272,31 @@ def main():
             f'Pipeline!$D$2:$D${last},"{cm}*",'
             f'Pipeline!$Q$2:$Q${last},1)')
         mt.cell(row=r, column=3).number_format = PKR_FMT
-    mt.cell(row=16, column=1).value = "Run-rate (avg won revenue, Apr–Jun)"
-    mt.cell(row=16, column=1).font = Font(bold=True)
-    mt.cell(row=16, column=3).value = "=AVERAGE(C13:C15)"
-    mt.cell(row=16, column=3).number_format = PKR_FMT
-    mt.cell(row=16, column=3).font = Font(bold=True)
+    run_label = (f"{month_short(MONTHS[-3])}–{month_short(MONTHS[-1])}"
+                 if len(MONTHS) >= 3 else month_label(MONTHS[-1]))
+    mt.cell(row=runrate_row, column=1).value = (
+        f"Run-rate (avg won revenue, {run_label})")
+    mt.cell(row=runrate_row, column=1).font = Font(bold=True)
+    _rr_first = runrate_row - min(3, len(close_months))
+    mt.cell(row=runrate_row, column=3).value = (
+        f"=AVERAGE(C{_rr_first}:C{runrate_row - 1})")
+    mt.cell(row=runrate_row, column=3).number_format = PKR_FMT
+    mt.cell(row=runrate_row, column=3).font = Font(bold=True)
 
     chart = BarChart()
     chart.type = "col"
     chart.title = "Revenue won by created month — CitySoft (SAMPLE)"
     chart.y_axis.title = "PKR"
     chart.x_axis.title = "Created month"
-    data = Reference(months_ws, min_col=11, min_row=1, max_row=7)
-    cats = Reference(months_ws, min_col=1, min_row=2, max_row=7)
+    data = Reference(months_ws, min_col=11, min_row=1,
+                     max_row=1 + len(MONTHS))
+    cats = Reference(months_ws, min_col=1, min_row=2,
+                     max_row=1 + len(MONTHS))
     chart.add_data(data, titles_from_data=True)
     chart.set_categories(cats)
     chart.height = 7.5
     chart.width = 14
-    months_ws.add_chart(chart, "A18")
+    months_ws.add_chart(chart, f"A{runrate_row + 2}")
 
     # ── Stages ──────────────────────────────────────────────────────
     st = wb.create_sheet("Stages")
@@ -407,12 +453,17 @@ def main():
                 ws.cell(row=r, column=col).number_format = DAYS_FMT
 
     write_group_rows(bd, PRODUCTS, "G", 3)
-    bd.cell(row=9, column=1).value = "By source"
-    bd.cell(row=9, column=1).font = Font(bold=True, size=12,
-                                         color="1F4E79")
-    bd.append(hdr)
-    style_header(bd, 16, row=10)
-    write_group_rows(bd, SOURCES, "H", 11)
+    prod_first, prod_last = 3, 2 + len(PRODUCTS)
+    src_title = prod_last + 2
+    src_hdr = src_title + 1
+    src_first, src_last = src_hdr + 1, src_hdr + len(SOURCES)
+    bd.cell(row=src_title, column=1).value = "By source"
+    bd.cell(row=src_title, column=1).font = Font(
+        bold=True, size=12, color="1F4E79")
+    for c, h in enumerate(hdr, start=1):
+        bd.cell(row=src_hdr, column=c).value = h
+    style_header(bd, 16, row=src_hdr)
+    write_group_rows(bd, SOURCES, "H", src_first)
     bd.column_dimensions["A"].width = 22
     for col in "BCDEFGHIKLMN":
         bd.column_dimensions[col].width = 14
@@ -445,26 +496,31 @@ def main():
             f'Pipeline!$P$2:$P${last},0)')
         fc.cell(row=r, column=3).number_format = PKR_FMT
         fc.cell(row=r, column=4).number_format = PKR_FMT
-    fc.cell(row=5, column=1).value = (
-        "Monthly run-rate (avg won revenue, Apr–Jun 2026)")
-    fc.cell(row=5, column=1).font = Font(bold=True)
-    fc.cell(row=5, column=4).value = "='Monthly Trend'!C16"
-    fc.cell(row=5, column=4).number_format = PKR_FMT
-    fc.cell(row=5, column=4).font = Font(bold=True)
-    fc.cell(row=6, column=1).value = (
+    fc_rr = 3 + len(FORECAST_MONTHS)
+    fc_wopen, fc_cov = fc_rr + 1, fc_rr + 2
+    fc.cell(row=fc_rr, column=1).value = (
+        f"Monthly run-rate (avg won revenue, {run_label} "
+        f"{MONTHS[-1][:4]})")
+    fc.cell(row=fc_rr, column=1).font = Font(bold=True)
+    fc.cell(row=fc_rr, column=4).value = (
+        f"='Monthly Trend'!C{runrate_row}")
+    fc.cell(row=fc_rr, column=4).number_format = PKR_FMT
+    fc.cell(row=fc_rr, column=4).font = Font(bold=True)
+    fc.cell(row=fc_wopen, column=1).value = (
         "Weighted open pipeline (all open deals)")
-    fc.cell(row=6, column=1).font = Font(bold=True)
-    fc.cell(row=6, column=4).value = (
+    fc.cell(row=fc_wopen, column=1).font = Font(bold=True)
+    fc.cell(row=fc_wopen, column=4).value = (
         f'=SUMIFS(Pipeline!$N$2:$N${last},'
         f'Pipeline!$P$2:$P${last},0)')
-    fc.cell(row=6, column=4).number_format = PKR_FMT
-    fc.cell(row=6, column=4).font = Font(bold=True)
-    fc.cell(row=7, column=1).value = (
+    fc.cell(row=fc_wopen, column=4).number_format = PKR_FMT
+    fc.cell(row=fc_wopen, column=4).font = Font(bold=True)
+    fc.cell(row=fc_cov, column=1).value = (
         "Pipeline coverage (weighted open / run-rate)")
-    fc.cell(row=7, column=1).font = Font(bold=True)
-    fc.cell(row=7, column=4).value = "=IF(D5=0,\"—\",D6/D5)"
-    fc.cell(row=7, column=4).number_format = "0.00"
-    fc.cell(row=7, column=4).font = Font(bold=True)
+    fc.cell(row=fc_cov, column=1).font = Font(bold=True)
+    fc.cell(row=fc_cov, column=4).value = (
+        f"=IF(D{fc_rr}=0,\"—\",D{fc_wopen}/D{fc_rr})")
+    fc.cell(row=fc_cov, column=4).number_format = "0.00"
+    fc.cell(row=fc_cov, column=4).font = Font(bold=True)
     fc.column_dimensions["A"].width = 46
     fc.column_dimensions["B"].width = 20
     fc.column_dimensions["C"].width = 18
@@ -475,9 +531,11 @@ def main():
     db.cell(row=1, column=1).value = (
         "CitySoft Solutions — Sales Pipeline / CRM Dashboard")
     db.cell(row=1, column=1).font = TITLE_FONT
+    period_short = (f"{month_short(MONTHS[0])}–"
+                    f"{month_short(MONTHS[-1])} {MONTHS[-1][:4]}")
     db.cell(row=2, column=1).value = (
-        "SAMPLE delivery on DEMO data · Jan–Jun 2026 · "
-        "156 deals · All numbers are live formulas over Pipeline")
+        f"SAMPLE delivery on DEMO data · {period_short} · "
+        f"{n} deals · All numbers are live formulas over Pipeline")
     db.cell(row=2, column=1).font = Font(italic=True, size=11)
     db.append(["KPI", "Value", "How it is calculated"])
     style_header(db, 3, row=3)
@@ -521,15 +579,27 @@ def main():
          f"=AVERAGEIFS(Pipeline!$O$2:$O${L},"
          f"Pipeline!$P$2:$P${L},1)",
          "Close − created, all closed deals", DAYS_FMT),
-        ("July 2026 forecast — weighted (PKR)", "=Forecast!D3",
-         "Weighted value of open deals expected to close in July",
+        (f"{month_label(FORECAST_MONTHS[0])} forecast — weighted "
+         f"(PKR)" if FORECAST_MONTHS else
+         "Next-month forecast — weighted (PKR)", "=Forecast!D3"
+         if FORECAST_MONTHS else 0,
+         "Weighted value of open deals expected to close in "
+         + (MONTH_NAMES[int(FORECAST_MONTHS[0][5:7]) - 1]
+            if FORECAST_MONTHS else "the next month"),
          PKR_FMT),
-        ("August 2026 forecast — weighted (PKR)", "=Forecast!D4",
-         "Weighted value of open deals expected to close in August",
+        (f"{month_label(FORECAST_MONTHS[1])} forecast — weighted "
+         f"(PKR)" if len(FORECAST_MONTHS) > 1 else
+         "Following-month forecast — weighted (PKR)",
+         "=Forecast!D4" if len(FORECAST_MONTHS) > 1 else 0,
+         "Weighted value of open deals expected to close in "
+         + (MONTH_NAMES[int(FORECAST_MONTHS[1][5:7]) - 1]
+            if len(FORECAST_MONTHS) > 1 else "the following month"),
          PKR_FMT),
-        ("Monthly run-rate, Apr–Jun (PKR)", "=Forecast!D5",
-         "Average won revenue per month, Apr–Jun 2026", PKR_FMT),
-        ("Pipeline coverage (x)", "=Forecast!D7",
+        (f"Monthly run-rate, {run_label} (PKR)",
+         f"=Forecast!D{fc_rr}",
+         f"Average won revenue per month, {run_label} "
+         f"{MONTHS[-1][:4]}", PKR_FMT),
+        ("Pipeline coverage (x)", f"=Forecast!D{fc_cov}",
          "Weighted open pipeline / run-rate", "0.00"),
     ]
     # KPI rows start at row 4; note the cross-references above use
@@ -551,40 +621,44 @@ def main():
     db.cell(row=r0, column=1).font = Font(bold=True, size=12,
                                           color="1F4E79")
     db.cell(row=r0 + 1, column=1).value = "Top rep by revenue won"
+    rep_last = 1 + len(REPS)
     db.cell(row=r0 + 1, column=2).value = (
-        "=INDEX(Reps!$A$2:$A$7,MATCH(MAX(Reps!$K$2:$K$7),"
-        "Reps!$K$2:$K$7,0))")
+        f"=INDEX(Reps!$A$2:$A${rep_last},"
+        f"MATCH(MAX(Reps!$K$2:$K${rep_last}),"
+        f"Reps!$K$2:$K${rep_last},0))")
     db.cell(row=r0 + 1, column=3).value = (
-        "=MAX(Reps!$K$2:$K$7)")
+        f"=MAX(Reps!$K$2:$K${rep_last})")
     db.cell(row=r0 + 1, column=3).number_format = PKR_FMT
     db.cell(row=r0 + 2, column=1).value = (
         "Lowest win rate — reps with 10+ closed deals")
     db.cell(row=r0 + 2, column=2).value = (
-        "=INDEX(Reps!$A$2:$A$7,MATCH("
-        "_xlfn.MINIFS(Reps!$J$2:$J$7,Reps!$G$2:$G$7,\">=10\"),"
-        "Reps!$J$2:$J$7,0))")
+        f"=INDEX(Reps!$A$2:$A${rep_last},MATCH("
+        f"_xlfn.MINIFS(Reps!$J$2:$J${rep_last},"
+        f"Reps!$G$2:$G${rep_last},\">=10\"),"
+        f"Reps!$J$2:$J${rep_last},0))")
     db.cell(row=r0 + 2, column=3).value = (
-        "=_xlfn.MINIFS(Reps!$J$2:$J$7,Reps!$G$2:$G$7,\">=10\")")
+        f"=_xlfn.MINIFS(Reps!$J$2:$J${rep_last},"
+        f"Reps!$G$2:$G${rep_last},\">=10\")")
     db.cell(row=r0 + 2, column=3).number_format = PCT_FMT
     db.cell(row=r0 + 3, column=1).value = "Best source by win rate"
     db.cell(row=r0 + 3, column=2).value = (
-        "=INDEX(Breakdown!$A$11:$A$14,MATCH("
-        "_xlfn.MAXIFS(Breakdown!$J$11:$J$14,"
-        "Breakdown!$G$11:$G$14,\">=10\"),"
-        "Breakdown!$J$11:$J$14,0))")
+        f"=INDEX(Breakdown!$A${src_first}:$A${src_last},MATCH("
+        f"_xlfn.MAXIFS(Breakdown!$J${src_first}:$J${src_last},"
+        f"Breakdown!$G${src_first}:$G${src_last},\">=10\"),"
+        f"Breakdown!$J${src_first}:$J${src_last},0))")
     db.cell(row=r0 + 3, column=3).value = (
-        "=_xlfn.MAXIFS(Breakdown!$J$11:$J$14,"
-        "Breakdown!$G$11:$G$14,\">=10\")")
+        f"=_xlfn.MAXIFS(Breakdown!$J${src_first}:$J${src_last},"
+        f"Breakdown!$G${src_first}:$G${src_last},\">=10\")")
     db.cell(row=r0 + 3, column=3).number_format = PCT_FMT
     db.cell(row=r0 + 4, column=1).value = "Worst product line by win rate"
     db.cell(row=r0 + 4, column=2).value = (
-        "=INDEX(Breakdown!$A$3:$A$7,MATCH("
-        "_xlfn.MINIFS(Breakdown!$J$3:$J$7,"
-        "Breakdown!$G$3:$G$7,\">=10\"),"
-        "Breakdown!$J$3:$J$7,0))")
+        f"=INDEX(Breakdown!$A${prod_first}:$A${prod_last},MATCH("
+        f"_xlfn.MINIFS(Breakdown!$J${prod_first}:$J${prod_last},"
+        f"Breakdown!$G${prod_first}:$G${prod_last},\">=10\"),"
+        f"Breakdown!$J${prod_first}:$J${prod_last},0))")
     db.cell(row=r0 + 4, column=3).value = (
-        "=_xlfn.MINIFS(Breakdown!$J$3:$J$7,"
-        "Breakdown!$G$3:$G$7,\">=10\")")
+        f"=_xlfn.MINIFS(Breakdown!$J${prod_first}:$J${prod_last},"
+        f"Breakdown!$G${prod_first}:$G${prod_last},\">=10\")")
     db.cell(row=r0 + 4, column=3).number_format = PCT_FMT
     db.cell(row=r0 + 5, column=1).value = "Biggest funnel leak"
     db.cell(row=r0 + 5, column=2).value = "=Stages!B8"
@@ -603,8 +677,8 @@ def main():
                                          color="1F4E79")
     lines = [
         "SAMPLE delivery on DEMO data. CitySoft Solutions is a "
-        "fictional company; the 156 deals were generated to show the "
-        "method. No real company, rep or client is involved.",
+        f"fictional company; the {n} deals were generated to show "
+        "the method. No real company, rep or client is involved.",
         "",
         "Win rate = Won / Closed (Won + Lost). Open deals are not in "
         "the denominator — a deal still in the pipe has not been won "
@@ -625,12 +699,16 @@ def main():
         "Sales cycle = close date − created date, in days, for closed "
         "deals only. Open deals have no cycle yet.",
         "",
-        "Forecast, two views. (1) Pipeline-based: the weighted value "
-        "of open deals whose expected close date falls in the month — "
-        "that is the July / August number on Dashboard and Forecast. "
-        "(2) Run-rate: average monthly revenue won over Apr–Jun "
-        "2026. Coverage = weighted open pipeline / run-rate: how "
-        "many months of typical winning the open pipe already holds.",
+        "Forecast, two views. (1) Pipeline-based: the weighted "
+        "value of open deals whose expected close date falls in "
+        "the month — that is the "
+        + (" / ".join(MONTH_NAMES[int(m[5:7]) - 1] for m in FORECAST_MONTHS[:2])
+           or "next-month")
+        + " number on Dashboard and Forecast. (2) Run-rate: "
+        f"average monthly revenue won over {run_label} "
+        f"{MONTHS[-1][:4]}. Coverage = weighted open pipeline / "
+        "run-rate: how many months of typical winning the open "
+        "pipe already holds.",
         "",
         "Win rates on small bases are noisy: a rep with 9 closed "
         "deals can show a 55% win rate on five wins. The Dashboard's "
@@ -638,10 +716,19 @@ def main():
         "and every rate in this workbook sits next to its deal count.",
         "",
         "Win rate by created month is only meaningful for mature "
-        "cohorts: deals created in May–Jun 2026 mostly have not had "
-        "time to close yet (June: 3 of 19 closed, 0 won so far), so "
-        "their win rates read near zero. Judge the win rate on "
-        "closed deals overall, not on the youngest months.",
+        "cohorts: deals created in "
+        + (f"{month_short(MONTHS[-2])}–{month_short(MONTHS[-1])} "
+           f"{MONTHS[-1][:4]}" if len(MONTHS) > 1
+           else month_label(MONTHS[-1]))
+        + " mostly have not had time to close yet ("
+        + f"{MONTH_NAMES[int(MONTHS[-1][5:7]) - 1]}: "
+        + f"{sum(1 for r in raw if r['month'] == MONTHS[-1] and r['stage'] in ('Won', 'Lost'))} of "
+        + f"{sum(1 for r in raw if r['month'] == MONTHS[-1])} "
+        + "closed, "
+        + f"{sum(1 for r in raw if r['month'] == MONTHS[-1] and r['stage'] == 'Won')} "
+        + "won so far), so their win rates read near zero. Judge "
+        "the win rate on closed deals overall, not on the "
+        "youngest months.",
         "",
         "Re-verify: run python3 src/checks.py — it recomputes every "
         "headline number from data/raw/deals_SAMPLE.csv, compares "

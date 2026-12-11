@@ -338,6 +338,19 @@ check_groups("rep", REPS, "reps", "reps")
 check_groups("month", MONTHS, "months", "months_summary")
 check_groups("product_line", PRODUCTS, "products", "products")
 check_groups("source", SOURCES, "sources", "sources")
+# regression: breakdowns must cover every distinct value in the raw
+# file — a new rep / product / source / month / lost reason in a
+# real CRM export must never be silently dropped from the summary
+check("json: groups cover every distinct raw value",
+      {g["name"] for g in s["reps"]} == {r["rep"] for r in rows}
+      and {g["name"] for g in s["products"]}
+      == {r["product_line"] for r in rows}
+      and {g["name"] for g in s["sources"]}
+      == {r["source"] for r in rows}
+      and {g["name"] for g in s["months_summary"]}
+      == {r["month"] for r in rows}
+      and {g["lost_reason"] for g in s["lost_reasons"]}
+      == {r["lost_reason"] for r in rows if r["lost_reason"]})
 
 # stage snapshot sums
 st_sum = {x["stage"]: x for x in s["stage_summary"]}
@@ -409,10 +422,17 @@ for needle in (f"{total['deals']} deals",
 check("workbook exists", WORKBOOK.exists())
 # always re-run the recalc, so the check count is stable run to run
 RECALC_DIR.mkdir(parents=True, exist_ok=True)
-res = subprocess.run(
-    ["soffice", "--headless", "--calc", "--convert-to", "xlsx",
-     "--outdir", str(RECALC_DIR), str(WORKBOOK)],
-    capture_output=True, text=True, timeout=180)
+try:
+    res = subprocess.run(
+        ["soffice", "--headless", "--calc", "--convert-to", "xlsx",
+         "--outdir", str(RECALC_DIR), str(WORKBOOK)],
+        capture_output=True, text=True, timeout=180)
+except FileNotFoundError:
+    print("FAIL recalc: LibreOffice (soffice) not found — install "
+          "LibreOffice to run the workbook recalc checks")
+    print(f"\n{len(ran) - len(fails)}/{len(ran)} checks passed, "
+          f"{len(fails) + 1} failed")
+    sys.exit(1)
 check("recalc: soffice ran", res.returncode == 0,
       res.stderr[-300:] if res.stderr else "")
 check("recalc file exists", RECALC.exists())
@@ -615,10 +635,15 @@ for k, m in enumerate(s["won_by_close_month"]):
 check("pdf exists", PDF.exists())
 check("pdf size > 50KB", PDF.stat().st_size > 50_000,
       f"{PDF.stat().st_size} bytes")
-res = subprocess.run(["pdfinfo", str(PDF)], capture_output=True,
-                     text=True)
+try:
+    res = subprocess.run(["pdfinfo", str(PDF)],
+                         capture_output=True, text=True)
+except FileNotFoundError:
+    res = None
+    check("pdfinfo available", False,
+          "install poppler-utils to verify the PDF page count")
 pages = None
-for line in res.stdout.splitlines():
+for line in (res.stdout.splitlines() if res else []):
     if line.startswith("Pages:"):
         pages = int(line.split(":")[1].strip())
 check("pdf is 2 pages", pages == 2, f"pages={pages}")
@@ -642,6 +667,27 @@ for path, label in ((README, "README"), (PACKAGE, "PACKAGE-NOTE")):
             check(f"{label} contains {needle!r}", needle in txt)
         check(f"{label} says SAMPLE, not real client work",
               "SAMPLE" in txt and "fictional" in txt.lower())
+
+# regression: generated reports must not hardcode SAMPLE-only
+# names / months / counts — every label is computed from the data
+_src = ""
+for _f in ("analyze.py", "build_report.py", "build_workbook.py"):
+    _src += (PROJECT / "src" / _f).read_text(encoding="utf-8")
+check("src: no hardcoded sample facts in generated outputs",
+      not any(ph in _src for ph in (
+          "Price too high is the top lost reason",
+          "August is smaller", "only 14 open deals",
+          "reach Negotiation become Won",
+          "Forecast — July and August",
+          "Push the July pipeline", "close in July 2026",
+          '"2026-07", "2026-08"', "Breakdown!$A$11:$A$14",
+          "Reps!$A$2:$A$7")))
+# README states the exact check count too (this check + the
+# PACKAGE-NOTE check below are the last two, hence len(ran) + 2)
+_readme_txt = " ".join(README.read_text(encoding="utf-8").split())
+check("README states the exact check count",
+      f"{len(ran) + 2:,} checks" in _readme_txt,
+      f"README should say {len(ran) + 2:,} checks")
 
 # PACKAGE-NOTE states the exact check count — this check included,
 # so the count to look for is len(ran) + 1. If a check is ever

@@ -3,7 +3,11 @@
 output number from the raw CSV (never typed): headline pipeline KPIs,
 stage funnel + conversion rates + biggest leak, rep leaderboard,
 monthly trend, product / source / lost-reason breakdowns, and the
-July/August forecast from open deals' expected close dates.
+next-months forecast from open deals' expected close dates.
+Group lists (reps, products, sources, months, lost reasons) are
+derived from the file itself — known SAMPLE values keep their
+order, any new value in a real CRM export is included, never
+dropped.
 
 Derived per deal: weighted_value_pkr = deal_value_pkr x
 probability_pct / 100 (probability from stage: Lead 10, Qualified
@@ -16,7 +20,7 @@ stage or later (Won deals reached every stage).
 Forecast (two honest views, both computed): (1) pipeline-based —
 sum of weighted values of open deals whose expected_close_date
 falls in the month; (2) run-rate — average monthly won revenue over
-the last 3 closed months (Apr–Jun 2026). Coverage = weighted open
+the last 3 created months in the file. Coverage = weighted open
 pipeline / run-rate.
 
 Writes:
@@ -32,9 +36,12 @@ Writes:
 
     python3 src/analyze.py
 """
+import calendar
 import csv
 import json
+import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -45,16 +52,37 @@ OUT = PROJECT / "outputs"
 STAGES = ["Lead", "Qualified", "Proposal", "Negotiation"]
 STAGE_ORDER = ["Lead", "Qualified", "Proposal", "Negotiation",
                "Won", "Lost"]
-REPS = ["Ayesha Khan", "Bilal Ahmed", "Sana Malik", "Usman Tariq",
-        "Hira Shah", "Daniyal Raza"]
-PRODUCTS = ["ERP Implementation", "Cloud Migration", "Mobile App",
-            "Website Development", "Digital Marketing"]
-SOURCES = ["Referral", "Website", "LinkedIn", "Cold Outreach"]
-MONTHS = [f"2026-{m:02d}" for m in range(1, 7)]
-FORECAST_MONTHS = ["2026-07", "2026-08"]
-LOST_REASONS = ["Price too high", "Chose competitor",
-                "Budget frozen", "No decision — went quiet",
-                "Requirements changed", "Timing — not now"]
+# Known SAMPLE values keep this order in the outputs; any other
+# value found in the file (a real client's reps / products /
+# sources / reasons) is appended, never silently dropped.
+KNOWN_REPS = ["Ayesha Khan", "Bilal Ahmed", "Sana Malik",
+              "Usman Tariq", "Hira Shah", "Daniyal Raza"]
+KNOWN_PRODUCTS = ["ERP Implementation", "Cloud Migration",
+                  "Mobile App", "Website Development",
+                  "Digital Marketing"]
+KNOWN_SOURCES = ["Referral", "Website", "LinkedIn", "Cold Outreach"]
+KNOWN_LOST_REASONS = ["Price too high", "Chose competitor",
+                      "Budget frozen", "No decision — went quiet",
+                      "Requirements changed", "Timing — not now"]
+MONTH_NAMES = ["January", "February", "March", "April", "May",
+               "June", "July", "August", "September", "October",
+               "November", "December"]
+
+
+def ordered_values(rows, key, known):
+    present = {r[key] for r in rows if r[key]}
+    return ([v for v in known if v in present]
+            + sorted(present - set(known)))
+
+
+def month_label(ym):
+    """'2026-07' -> 'July 2026'."""
+    return f"{MONTH_NAMES[int(ym[5:7]) - 1]} {ym[:4]}"
+
+
+def month_short(ym):
+    """'2026-07' -> 'Jul'."""
+    return MONTH_NAMES[int(ym[5:7]) - 1][:3]
 
 
 def pct(n, d):
@@ -97,8 +125,14 @@ def group_stats(rows):
 
 
 def main():
-    raw = list(csv.DictReader(open(RAW / "deals_SAMPLE.csv",
-                                   encoding="utf-8")))
+    try:
+        with open(RAW / "deals_SAMPLE.csv", encoding="utf-8") as fh:
+            raw = list(csv.DictReader(fh))
+    except FileNotFoundError:
+        sys.exit("FAIL: data/raw/deals_SAMPLE.csv not found — put "
+                 "the CRM export there (same columns) and re-run.")
+    if not raw:
+        sys.exit("FAIL: data/raw/deals_SAMPLE.csv has no deal rows.")
     rows = []
     for r in raw:
         rows.append({
@@ -121,6 +155,16 @@ def main():
             "is_closed": int(r["is_closed"]),
             "is_won": int(r["is_won"]),
         })
+
+    REPS = ordered_values(rows, "rep", KNOWN_REPS)
+    PRODUCTS = ordered_values(rows, "product_line", KNOWN_PRODUCTS)
+    SOURCES = ordered_values(rows, "source", KNOWN_SOURCES)
+    LOST_REASONS = ordered_values(rows, "lost_reason",
+                                  KNOWN_LOST_REASONS)
+    MONTHS = sorted({r["month"] for r in rows if r["month"]})
+    FORECAST_MONTHS = sorted(
+        {r["expected_close_date"][:7] for r in rows
+         if not r["is_closed"] and r["expected_close_date"]})
 
     total = group_stats(rows)
     total["total_deals"] = total["deals"]
@@ -212,9 +256,13 @@ def main():
             "month": m, "won": len(g),
             "revenue_won": sum(r["deal_value_pkr"] for r in g),
         })
-    last3 = [x for x in won_by_close_month if x["month"] in
-             ["2026-04", "2026-05", "2026-06"]]
-    run_rate = round(sum(x["revenue_won"] for x in last3) / 3.0, 2)
+    last3 = won_by_close_month[-3:]
+    run_rate = round(sum(x["revenue_won"] for x in last3)
+                     / len(last3), 2) if last3 else 0.0
+    run_rate_label = (f"{month_short(last3[0]['month'])}–"
+                      f"{month_short(last3[-1]['month'])}"
+                      if len(last3) > 1 else
+                      month_label(last3[0]["month"]) if last3 else "")
 
     # ── forecast from expected close dates ──────────────────────────
     forecast = []
@@ -228,18 +276,60 @@ def main():
             "open_value_expected": sum(r["deal_value_pkr"] for r in g),
             "forecast_weighted": sum(r["weighted_value_pkr"] for r in g),
         })
-    july = forecast[0]
+    july = forecast[0] if forecast else {
+        "month": None, "open_deals_expected": 0,
+        "open_value_expected": 0, "forecast_weighted": 0}
     coverage = round(total["weighted_open"] / run_rate, 2) if run_rate else 0.0
 
     worst_rep = reps_by_winrate[0] if reps_by_winrate else None
-    worst_product = min(products, key=lambda x: x["win_rate"])
-    worst_source = min(sources, key=lambda x: x["win_rate"])
-    best_rep = reps_by_revenue[0]
-    top_lost_reason = lost_reasons[0]
+    best_rep = reps_by_revenue[0] if reps_by_revenue else None
+    top_lost_reason = lost_reasons[0] if lost_reasons else None
 
     leak_idx = [f["stage"] for f in funnel].index(leak_stage)
     leak_reached = funnel[leak_idx]["reached"]
     leak_prev_reached = funnel[leak_idx - 1]["reached"]
+    if worst_rep and best_rep:
+        coach_action = (
+            f"Coach {worst_rep['name']} first — lowest win rate "
+            f"among reps with 10+ closed deals "
+            f"({worst_rep['win_rate']}%, {worst_rep['won']} of "
+            f"{worst_rep['closed']} closed), against "
+            f"{best_rep['name']} at {best_rep['win_rate']}% with "
+            f"PKR {best_rep['revenue_won']:,} won. Pair them on "
+            f"the next five live deals and copy what the top rep "
+            f"does at {leak_step}.")
+    else:
+        coach_action = (
+            "No rep has 10+ closed deals yet, so win rates are "
+            "too noisy to rank — coach on deal count and stage "
+            f"discipline at {leak_step} until the bases grow.")
+    if top_lost_reason and top_lost_reason["lost_deals"]:
+        if top_lost_reason["lost_reason"] == "Price too high":
+            lost_advice = (
+                "Price objections dominate late losses, so put a "
+                "written price-objection script and a "
+                "discount-approval rule in place before the next "
+                "Negotiation.")
+        else:
+            lost_advice = (
+                "Put a written playbook for this reason in place "
+                "before the next Negotiation, and log it on every "
+                "new loss so the ranking stays honest.")
+        lost_action = (
+            f"Attack the top lost reason: "
+            f"{top_lost_reason['lost_reason']} — "
+            f"{top_lost_reason['lost_deals']} lost deals "
+            f"({top_lost_reason['share_of_lost']}% of all "
+            f"losses), PKR {top_lost_reason['value_lost']:,} of "
+            f"pipeline value. {lost_advice}")
+    else:
+        lost_action = ("No deals have been lost yet — log a lost "
+                       "reason on every future loss so this "
+                       "ranking can be built.")
+    fc_label = (month_label(july["month"]) if july["month"]
+                else "next month")
+    fc_month_name = (MONTH_NAMES[int(july["month"][5:7]) - 1]
+                     if july["month"] else "next month")
     actions = [
         f"Fix the {leak_step} step first — it is the biggest leak. "
         f"Only {leak_rate}% of deals that reach {leak_from} move on "
@@ -247,33 +337,22 @@ def main():
         f"{lost_at.get('Lead', 0) + lost_at.get('Qualified', 0)} deals "
         f"were lost at Lead or Qualified — tighten qualification "
         f"before spending on later stages.",
-        f"Coach {worst_rep['name']} first — lowest win rate among reps "
-        f"with 10+ closed deals ({worst_rep['win_rate']}%, "
-        f"{worst_rep['won']} of {worst_rep['closed']} closed), against "
-        f"{best_rep['name']} at {best_rep['win_rate']}% with "
-        f"PKR {best_rep['revenue_won']:,} won. Pair them on the next "
-        f"five live deals and copy what the top rep does at "
-        f"{leak_step}.",
-        f"Attack the top lost reason: {top_lost_reason['lost_reason']} "
-        f"— {top_lost_reason['lost_deals']} lost deals "
-        f"({top_lost_reason['share_of_lost']}% of all losses), "
-        f"PKR {top_lost_reason['value_lost']:,} of pipeline value. "
-        f"Price objections dominate late losses, so put a written "
-        f"price-objection script and a discount-approval rule in place "
-        f"before the next Negotiation.",
-        f"Push the July pipeline, don't just hope for it. "
-        f"{july['open_deals_expected']} open deals are expected to "
-        f"close in July 2026 worth PKR "
+        coach_action,
+        lost_action,
+        f"Push the {fc_month_name} pipeline, don't just hope for "
+        f"it. {july['open_deals_expected']} open deals are "
+        f"expected to close in {fc_label} worth PKR "
         f"{july['forecast_weighted']:,} weighted — against a "
-        f"PKR {run_rate:,.0f} monthly run-rate. Weighted open pipeline "
-        f"is {coverage}x one month's won revenue, so July depends on "
-        f"closing what's already in the pipe, not on finding new "
-        f"leads.",
+        f"PKR {run_rate:,.0f} monthly run-rate. Weighted open "
+        f"pipeline is {coverage}x one month's won revenue, so "
+        f"{fc_month_name} depends on closing what's already in "
+        f"the pipe, not on finding new leads.",
     ]
 
     summary = {
         "client": "CitySoft Solutions (SAMPLE)",
-        "period": "2026-01-01 to 2026-06-30",
+        "period": f"{MONTHS[0]}-01 to {MONTHS[-1]}-"
+        f"{calendar.monthrange(int(MONTHS[-1][:4]), int(MONTHS[-1][5:7]))[1]:02d}",
         "months": MONTHS,
         "total_deals": total["deals"],
         "total_pipeline_value": total["pipeline_value"],
@@ -297,7 +376,7 @@ def main():
         "stage_summary": stage_summary,
         "reps": reps,
         "reps_by_revenue": [r["name"] for r in reps_by_revenue],
-        "best_rep": best_rep["name"],
+        "best_rep": best_rep["name"] if best_rep else None,
         "worst_rep": worst_rep["name"] if worst_rep else None,
         "months_summary": months,
         "products": products,
@@ -357,12 +436,17 @@ def main():
         json.dumps(summary, indent=2, ensure_ascii=False),
         encoding="utf-8")
 
+    period_start = date(int(MONTHS[0][:4]), int(MONTHS[0][5:7]), 1)
+    period_end = date(int(MONTHS[-1][:4]), int(MONTHS[-1][5:7]),
+                      calendar.monthrange(int(MONTHS[-1][:4]),
+                                          int(MONTHS[-1][5:7]))[1])
     lines = [
         "# P22 — Sales Pipeline / CRM Dashboard: CitySoft Solutions "
         "(SAMPLE)",
         "",
-        f"**Period:** Thu 2026-01-01 → Tue 2026-06-30 (6 months, "
-        f"181 days)",
+        f"**Period:** {period_start:%a} {period_start} → "
+        f"{period_end:%a} {period_end} ({len(MONTHS)} months, "
+        f"{(period_end - period_start).days + 1} days)",
         f"**Deals:** {total['deals']} · **Total pipeline:** "
         f"PKR {total['pipeline_value']:,} · **Open pipeline:** "
         f"PKR {total['open_value']:,} ({total['open_deals']} deals, "
@@ -382,11 +466,12 @@ def main():
         f"{total['open_deals']} deals are still open, worth "
         f"PKR {total['open_value']:,} — weighted by stage "
         f"probability that is PKR {total['weighted_open']:,} of "
-        f"expected revenue. July 2026's pipeline-based forecast is "
-        f"PKR {july['forecast_weighted']:,} "
-        f"({july['open_deals_expected']} deals expected to close in "
-        f"July), against a PKR {run_rate:,.0f} monthly run-rate "
-        f"(average won revenue Apr–Jun). Weighted open pipeline "
+        f"expected revenue. {fc_label}'s pipeline-based forecast "
+        f"is PKR {july['forecast_weighted']:,} "
+        f"({july['open_deals_expected']} deals expected to close "
+        f"in {fc_month_name}), against a PKR {run_rate:,.0f} "
+        f"monthly run-rate (average won revenue "
+        f"{run_rate_label}). Weighted open pipeline "
         f"covers {coverage}x one month's won revenue.",
         "",
         "## 2. The funnel — where deals leak",
@@ -443,8 +528,9 @@ def main():
                      f"PKR {m['revenue_won']:,} |")
     lines += [
         "",
-        f"3-month run-rate (Apr–Jun 2026): PKR {run_rate:,.0f} per "
-        f"month.",
+        f"3-month run-rate ({run_rate_label} "
+        f"{last3[-1]['month'][:4] if last3 else ''}): "
+        f"PKR {run_rate:,.0f} per month.",
         "",
         "## 6. Forecast",
         "",
@@ -498,7 +584,8 @@ def main():
     print(f"Analysed {len(rows)} deals: {total['won']} won "
           f"({total['win_rate']}%), revenue won "
           f"PKR {total['revenue_won']:,}, weighted open "
-          f"PKR {total['weighted_open']:,}, July forecast "
+          f"PKR {total['weighted_open']:,}, {fc_month_name} "
+          f"forecast "
           f"PKR {july['forecast_weighted']:,}, biggest leak "
           f"{leak_step} ({leak_rate}%)")
 
